@@ -122,6 +122,12 @@ class DistributedDataParallel(_BaseDataParallel):
                     "MoonEP with MXFP8 requires reuse_grad_buf_for_mxfp8_param_ag=True "
                     "(--reuse-grad-buf-for-mxfp8-param-ag)."
                 )
+        if config.moe_expert_fake_quant is not None and ddp_config.fp8_param_gather:
+            if not ddp_config.reuse_grad_buf_for_mxfp8_param_ag:
+                raise ValueError(
+                    "moe_expert_fake_quant with fp8_param_gather=True requires "
+                    "reuse_grad_buf_for_mxfp8_param_ag=True (--reuse-grad-buf-for-mxfp8-param-ag)."
+                )
 
     def __init__(
         self,

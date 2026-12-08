@@ -1,4 +1,4 @@
-# Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
 """Megatron arguments."""
 
@@ -1030,6 +1030,42 @@ def validate_args(args, defaults={}):
         args.use_megatron_fsdp or args.use_torch_fsdp2
     ):
         raise ValueError("MOK has not been validated with Megatron-FSDP or Torch FSDP2")
+
+    if getattr(args, "moe_expert_fake_quant", None) is not None:
+        if args.moe_expert_fake_quant != "mxfp4":
+            raise ValueError(
+                "--moe-expert-fake-quant must be 'mxfp4', "
+                f"got {args.moe_expert_fake_quant!r}."
+            )
+        if args.use_megatron_fsdp or args.use_torch_fsdp2:
+            raise ValueError(
+                "--moe-expert-fake-quant is not supported with Megatron-FSDP or Torch FSDP2."
+            )
+        if not (args.bf16 or args.fp16):
+            raise ValueError(
+                "--moe-expert-fake-quant requires --bf16 or --fp16 training with fp32 master weights."
+            )
+        if args.use_precision_aware_optimizer and args.main_params_dtype != torch.float32:
+            raise ValueError(
+                "--moe-expert-fake-quant requires fp32 master weights (--main-params-dtype fp32)."
+            )
+        if args.fp4_param_gather:
+            raise ValueError(
+                "--moe-expert-fake-quant does not support --fp4-param-gather."
+            )
+        if args.fp8_param_gather:
+            if args.fp8_recipe != "mxfp8":
+                raise ValueError(
+                    "--moe-expert-fake-quant with --fp8-param-gather requires "
+                    "--fp8-recipe mxfp8."
+                )
+            if not args.reuse_grad_buf_for_mxfp8_param_ag:
+                raise ValueError(
+                    "--moe-expert-fake-quant with --fp8-param-gather requires "
+                    "--reuse-grad-buf-for-mxfp8-param-ag."
+                )
+        if not args.num_experts:
+            raise ValueError("--moe-expert-fake-quant requires --num-experts.")
 
     if args.use_megatron_fsdp:
         # NOTE: The flag `use_custom_fsdp` is deprecated and will be removed in future versions.

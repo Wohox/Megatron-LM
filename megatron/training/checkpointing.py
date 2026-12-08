@@ -1,4 +1,4 @@
-# Copyright (c) 2024, NVIDIA CORPORATION. All rights reserved.
+# Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
 """Input/output checkpointing."""
 
@@ -3381,6 +3381,7 @@ def load_checkpoint(
             and (
                 getattr(args, 'fp8_param_gather', False)
                 or getattr(args, 'fp4_param_gather', False)
+                or getattr(args, 'moe_expert_fake_quant', None) is not None
             )
         ):
             optimizer.quantize_and_sync_model_params_from_main_params()

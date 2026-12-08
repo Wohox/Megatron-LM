@@ -1170,7 +1170,11 @@ class Float16OptimizerWithFloat16Params(MixedPrecisionOptimizer):
                 model_param.grad = model_param.main_grad
 
     def _copy_main_params_to_model_params(self):
+        from ..fp8_utils import is_grouped_mxfp8tensor
+        from ..quantization.fake_quant import maybe_fake_quantize_expert_weight
+
         model_data, main_data = [], []
+        copied_model_params = []
         for model_group, main_group in zip(self.float16_groups, self.fp32_from_float16_groups):
             for model_param, main_param in zip(model_group, main_group):
                 if (
@@ -1181,15 +1185,23 @@ class Float16OptimizerWithFloat16Params(MixedPrecisionOptimizer):
                 ):
                     # DDP quantizes all ranks from the gathered BF16 master, including the owner.
                     continue
-                if is_mxfp8tensor(model_param):
+                if is_mxfp8tensor(model_param) or is_grouped_mxfp8tensor(model_param):
                     copy_tensor_to_quantized_param(model_param, main_param.data)
                     continue
                 model_data.append(model_param.data)
                 main_data.append(main_param.data)
+                copied_model_params.append(model_param)
         if model_data:
             _multi_tensor_copy_this_to_that(
                 this=main_data, that=model_data, overflow_buf=self._dummy_overflow_buf
             )
+            for model_param in copied_model_params:
+                maybe_fake_quantize_expert_weight(model_param)
+        if self.config.use_precision_aware_optimizer_no_fp8_or_ds_fp8:
+            for param_group in self.optimizer.param_groups:
+                for model_param in param_group['params']:
+                    if not (is_mxfp8tensor(model_param) or is_grouped_mxfp8tensor(model_param)):
+                        maybe_fake_quantize_expert_weight(model_param)
 
     def _copy_model_params_to_main_params(self, state_dict=None):
         assert state_dict is None, "Initialize main params from state dict is not supported"

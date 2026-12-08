@@ -1,4 +1,4 @@
-# Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
 """Pretrain utilities."""
 
@@ -3198,6 +3198,39 @@ def setup_model_and_optimizer(
         print_rank_0("> converted checkpoint: %s -> %s." % (load_ckpt_format, args.ckpt_format))
         torch.distributed.barrier()
         exit()
+
+    # Publish initial fake-quantized MoE expert weights before step 0 forward so
+    # fresh runs, --finetune / --no-load-optim, and eval-only runs all begin on the
+    # target quantization grid while keeping FP32 optimizer master weights unrounded.
+    if getattr(args, 'moe_expert_fake_quant', None) is not None:
+        if optimizer is not None and not getattr(optimizer, 'is_stub_optimizer', False):
+            optimizer.quantize_and_sync_model_params_from_main_params()
+        else:
+            from megatron.core.fp8_utils import (
+                copy_tensor_to_quantized_param,
+                is_float8tensor,
+                is_grouped_tensor_with_quantized_storage,
+            )
+            from megatron.core.quantization.fake_quant import (
+                MOE_EXPERT_FAKE_QUANT_ATTR,
+                maybe_fake_quantize_expert_weight,
+            )
+
+            with torch.no_grad():
+                for chunk in model:
+                    for param in chunk.parameters():
+                        if getattr(param, MOE_EXPERT_FAKE_QUANT_ATTR, None) is None:
+                            continue
+                        if is_float8tensor(param) or is_grouped_tensor_with_quantized_storage(
+                            param
+                        ):
+                            copy_tensor_to_quantized_param(
+                                param,
+                                param.dequantize(dtype=torch.bfloat16),
+                                mutate_src_for_fake_quant=True,
+                            )
+                        else:
+                            maybe_fake_quantize_expert_weight(param)
 
     return model, optimizer, opt_param_scheduler
 
