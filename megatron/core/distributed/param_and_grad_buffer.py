@@ -45,6 +45,10 @@ from ..fp8_utils import (
     uses_grad_buffer_for_fp8_param_gather,
 )
 from ..optimizer.param_layout import pad_bucket_end, pad_param_start
+from ..quantization.fake_quant import (
+    MOE_EXPERT_FAKE_QUANT_ATTR,
+    maybe_fake_quantize_expert_weight,
+)
 from ..utils import is_torch_min_version
 from .distributed_data_parallel_config import DistributedDataParallelConfig
 from .reduce_scatter_with_fp32_accumulation import reduce_scatter_with_fp32_accumulation
@@ -162,6 +166,15 @@ class _ParamAndGradBucket:
             global_start, global_end, _ = param_index_map[param]
             self.param_to_index[param] = (global_start - offset, global_end - offset)
         self.params_with_extra_main_grads = params_with_extra_main_grads
+        # Cache high-precision (BF16/FP16) routed expert weights tagged for QAT so
+        # _post_param_sync has zero loop overhead when QAT is off or when expert
+        # weights use quantized TE storage.
+        self.fake_quant_high_precision_params = [
+            param
+            for param in params
+            if getattr(param, MOE_EXPERT_FAKE_QUANT_ATTR, None) is not None
+            and not _param_uses_quantized_storage(param)
+        ]
 
         # Layer-wise optimizer attributes for async param gather.
         self.layerwise_params_list = None
@@ -444,6 +457,9 @@ class _ParamAndGradBucketGroup:
                 if param.data_ptr() != gathered_param.data_ptr():
                     param.data.copy_(gathered_param)
 
+            for param in bucket.fake_quant_high_precision_params:
+                maybe_fake_quantize_expert_weight(param)
+
         for bucket in self.buckets:
             quantized_params = [
                 param for param in bucket.params_list if _param_uses_quantized_storage(param)
@@ -473,7 +489,9 @@ class _ParamAndGradBucketGroup:
                 if layerwise_params:
                     copy_back_gathered_bf16_into_fp8_params(layerwise_params, layerwise_slices)
                 if other_params:
-                    copy_tensors_to_quantized_params(other_params, other_slices)
+                    copy_tensors_to_quantized_params(
+                        other_params, other_slices, mutate_src_for_fake_quant=True
+                    )
 
             if quantized_params:
                 # Blockwise needs its columnwise storage refreshed after BF16 copy-back as well

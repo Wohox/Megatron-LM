@@ -306,8 +306,12 @@ def _update_quantized(src: torch.Tensor, dst: torch.Tensor, quantizer) -> None:
     dst._fp8_dtype = quantizer.dtype
 
 
-def copy_tensor_to_quantized_param(param: torch.Tensor, src: torch.Tensor) -> None:
+def copy_tensor_to_quantized_param(
+    param: torch.Tensor, src: torch.Tensor, *, mutate_src_for_fake_quant: bool = False
+) -> None:
     """Copy high-precision values into TE quantized parameter storage."""
+    from megatron.core.quantization.fake_quant import maybe_fake_quantize_expert_weight
+
     dst = _unwrap_parameter_data(param)
 
     if is_grouped_tensor_with_quantized_storage(dst):
@@ -320,6 +324,8 @@ def copy_tensor_to_quantized_param(param: torch.Tensor, src: torch.Tensor) -> No
             raise NotImplementedError(
                 "Copying into grouped quantized parameters requires uniform member shapes."
             )
+
+        src = maybe_fake_quantize_expert_weight(param, src, in_place=mutate_src_for_fake_quant)
 
         # Grouped quantized tensors cannot use GroupedTensor.copy_ here because
         # the generic grouped path can rebuild member tensors through
@@ -338,6 +344,7 @@ def copy_tensor_to_quantized_param(param: torch.Tensor, src: torch.Tensor) -> No
         return
 
     src = src.view(dst.shape)
+    src = maybe_fake_quantize_expert_weight(param, src, in_place=mutate_src_for_fake_quant)
     if is_mxfp8tensor(dst) and not is_float8tensor(src):
         _update_quantized(src, dst, dst._get_quantizer())
     else:
@@ -345,7 +352,12 @@ def copy_tensor_to_quantized_param(param: torch.Tensor, src: torch.Tensor) -> No
         dst.copy_(src)
 
 
-def copy_tensors_to_quantized_params(params: List[torch.Tensor], srcs: List[torch.Tensor]) -> None:
+def copy_tensors_to_quantized_params(
+    params: List[torch.Tensor],
+    srcs: List[torch.Tensor],
+    *,
+    mutate_src_for_fake_quant: bool = False,
+) -> None:
     """List form of :func:`copy_tensor_to_quantized_param`, for a whole bucket of params.
 
     Same values, minus the per-param ``copy_`` and tensor-subclass dispatch: the quantizer is
@@ -356,9 +368,14 @@ def copy_tensors_to_quantized_params(params: List[torch.Tensor], srcs: List[torc
     Args:
         params: quantized model params to write into.
         srcs: high-precision source values, one per param, in the same order.
+        mutate_src_for_fake_quant: If True, fake-quantization for tagged MoE expert params
+            rounds ``srcs`` in place when contiguous (safe for temporary gather buffers;
+            must stay False when ``srcs`` are optimizer master weights).
     """
     if len(params) == 0:
         return
+
+    from megatron.core.quantization.fake_quant import maybe_fake_quantize_expert_weight
 
     srcs_to_cast = []
     dsts_to_cast = []
@@ -373,9 +390,14 @@ def copy_tensors_to_quantized_params(params: List[torch.Tensor], srcs: List[torc
         if quantizer is None:
             # Grouped storage quantizes per member; a missing quantizer has to be built. Both
             # cases are handled by the single-param path.
-            copy_tensor_to_quantized_param(param, src)
+            copy_tensor_to_quantized_param(
+                param, src, mutate_src_for_fake_quant=mutate_src_for_fake_quant
+            )
             continue
-        srcs_to_cast.append(src.view(dst.shape))
+        src_view = maybe_fake_quantize_expert_weight(
+            param, src.view(dst.shape), in_place=mutate_src_for_fake_quant
+        )
+        srcs_to_cast.append(src_view)
         dsts_to_cast.append(dst)
         quantizers.append(quantizer)
 
@@ -472,7 +494,7 @@ def copy_back_gathered_bf16_into_fp8_params(
     for quantizer, columnwise in mxfp8_quantizers:
         quantizer.set_usage(rowwise=True, columnwise=columnwise)
 
-    copy_tensors_to_quantized_params(model_params, srcs_bf16)
+    copy_tensors_to_quantized_params(model_params, srcs_bf16, mutate_src_for_fake_quant=True)
 
 
 def _resolve_callable_from_python_import_path(dotted_path: str):
